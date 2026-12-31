@@ -6,24 +6,22 @@ namespace Examples;
 
 use GraphQL\Attribute\{Field, Input, Mutation, Query, Type, UseInputType};
 use GraphQL\Exception\UserError;
-use GraphQL\Undefined;
 use Light\GraphQL\Server;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
 #[Input(name: 'CreateContactInput', default: true)]
-#[Input(name: 'UpdateContactInput')]
+#[Input(name: 'UpdateContactInput', partial: true)]
 final class ContactInput
 {
     #[Field(for: 'CreateContactInput')]
     public string $email;
 
-    #[Field(for: 'CreateContactInput', inputType: 'String!')]
-    #[Field(for: 'UpdateContactInput')]
-    public string|Undefined $name = Undefined::VALUE;
+    #[Field]
+    public string $name;
 
     #[Field]
-    public string|null|Undefined $phone = Undefined::VALUE;
+    public ?string $phone;
 }
 
 #[Type]
@@ -49,19 +47,15 @@ final class Contacts
     #[Mutation]
     public function createContact(ContactInput $data): Contact
     {
-        $phone = $data->phone === Undefined::VALUE ? null : $data->phone;
-        return $this->contact = new Contact($data->email, $data->name, $phone);
+        return $this->contact = new Contact($data->email, $data->name, $data->phone ?? null);
     }
 
     #[Mutation]
     public function updateContact(#[UseInputType(inputType: 'UpdateContactInput')] ContactInput $data): Contact
     {
         $contact = $this->contact ?? throw new UserError('Create a contact first.');
-        if ($data->name !== Undefined::VALUE) {
-            $contact->name = $data->name;
-        }
-        if ($data->phone !== Undefined::VALUE) {
-            $contact->phone = $data->phone;
+        foreach (get_object_vars($data) as $field => $value) {
+            $contact->$field = $value;
         }
         return $contact;
     }

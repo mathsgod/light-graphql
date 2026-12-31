@@ -199,22 +199,20 @@ Use the core attributes for both constructor and property inputs. Run
 
 ```php
 use GraphQL\Attribute\{Field, Input, ListOf, UseInputType};
-use GraphQL\Undefined;
 
 #[Input(name: 'CreateUserInput', default: true)]
-#[Input(name: 'UpdateUserInput')]
-#[Input(name: 'UpdateMyInput')]
+#[Input(name: 'UpdateUserInput', partial: true)]
+#[Input(name: 'UpdateMyInput', partial: true)]
 final class UserInput
 {
-    #[Field(for: 'CreateUserInput', inputType: 'String!')]
-    #[Field(for: 'UpdateUserInput')]
-    public string|Undefined $username = Undefined::VALUE;
+    #[Field(for: ['CreateUserInput', 'UpdateUserInput'])]
+    public string $username;
 
     #[Field(for: 'CreateUserInput'), ListOf('string')]
     public array $roles = [];
 
     #[Field]
-    public string|null|Undefined $phone = Undefined::VALUE;
+    public ?string $phone;
 }
 ```
 
@@ -224,11 +222,21 @@ final class UserInput
 | `#[UseInputType('UpdateUserInput')] UserInput $data` | `data: UpdateUserInput!` | `username`, `phone` |
 | `#[UseInputType(inputType: 'UpdateMyInput')] UserInput $data` | `data: UpdateMyInput!` | `phone` |
 
-With `UpdateMyInput`, omitting `phone` leaves it at `Undefined::VALUE`. Passing
-`phone: null` clears the value. Model binding code should compare against
-`GraphQL\Undefined::VALUE` by identity and apply only the model's writable
-fields. This preserves explicit `null`, `false`, zero and empty strings. PHP
-defaults on excluded properties can still exist on the class.
+Mark a property-based variant with `partial: true` to allow partial updates.
+Use writable public properties without hooks and a class without constructor
+parameters. Omitted properties stay uninitialized, even when a create
+variant uses a PHP default such as `roles = []`.
+An explicit `phone: null` clears the phone, while `username: null` fails validation
+because `username` is a PHP `string`.
+
+After authorization, bind only the properties exposed for the update and
+writable on your model. For an input whose fields match those model properties,
+`get_object_vars()` preserves explicit `null`, `false`, zero and empty strings.
+
+```php
+$user->bind(get_object_vars($data));
+$user->save();
+```
 
 For an unnamed `#[Input]` class without a constructor, Light appends `Input`
 unless the class name already ends with it. Constructor inputs keep their PHP

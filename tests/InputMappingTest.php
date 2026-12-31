@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\Inputs;
 
 use GraphQL\Attribute\{Field, Input, ListOf, Mutation, Query, UseInputType};
-use GraphQL\Undefined;
 use Laminas\Diactoros\ServerRequest;
 use Light\Db\{Database, Model};
 use Light\GraphQL\Attribute\{LoadModel, Logged, Security};
@@ -44,19 +43,18 @@ final class OptionsInput
 }
 
 #[Input(name: 'CreateUserInput', default: true)]
-#[Input(name: 'UpdateUserInput')]
-#[Input(name: 'UpdateMyInput')]
+#[Input(name: 'UpdateUserInput', partial: true)]
+#[Input(name: 'UpdateMyInput', partial: true)]
 final class User
 {
-    #[Field(for: 'CreateUserInput', inputType: 'String!')]
-    #[Field(for: 'UpdateUserInput')]
-    public string|Undefined $username = Undefined::VALUE;
+    #[Field(for: ['CreateUserInput', 'UpdateUserInput'])]
+    public string $username;
 
     #[Field(for: 'CreateUserInput')]
     public string $password;
 
     #[Field]
-    public string|null|Undefined $phone = Undefined::VALUE;
+    public ?string $phone;
 
     #[Field(for: 'CreateUserInput')]
     /** @var string[] */
@@ -65,20 +63,31 @@ final class User
 
 final class Favorite extends Model {}
 
-#[Input('NewFavorite', default: true), Input('UpdateFavorite')]
+#[Input(partial: true)]
+final class Preferences
+{
+    /** @var string[] */
+    #[Field]
+    public array $tags = [];
+
+    #[Field]
+    public mixed $settings = null;
+}
+
+#[Input('NewFavorite', default: true), Input('UpdateFavorite', partial: true)]
 final class FavoriteInput
 {
     #[Field(for: 'NewFavorite')]
     public string $path;
 
     #[Field]
-    public string|null|Undefined $icon = Undefined::VALUE;
+    public ?string $icon;
 
     #[Field]
-    public string|Undefined $label = Undefined::VALUE;
+    public string $label = 'New favorite';
 
     #[Field]
-    public int|Undefined $sequence = Undefined::VALUE;
+    public int $sequence;
 }
 
 final class InputController
@@ -137,10 +146,8 @@ final class InputMappingTest extends TestCase
         self::assertSame(['data' => ['addUser' => true, 'updateUser' => true, 'updateMy' => true]], $result);
         [$create, $update, $me] = $controller->received;
         self::assertSame(['reader'], $create->roles);
-        self::assertSame('sam', $update->username);
-        self::assertSame(Undefined::VALUE, $update->phone);
-        self::assertNull($me->phone);
-        self::assertSame(Undefined::VALUE, $me->username);
+        self::assertSame(['username' => 'sam'], get_object_vars($update));
+        self::assertSame(['phone' => null], get_object_vars($me));
         foreach (['addUser(data:{password:"x"})', 'updateMy(data:{username:"x"})', 'updateUser(data:{roles:[]})'] as $bad) {
             self::assertTrue($server->executeQuery("mutation { $bad }")->hasErrors());
         }
@@ -187,6 +194,22 @@ final class InputMappingTest extends TestCase
         self::assertSame([], $controller->received);
     }
 
+    public function testPartialInputsWithLightNamingPhpDocAndMixedValues(): void
+    {
+        $server = (new Server())->registerController(new class {
+            #[Query]
+            public function preview(Preferences $patch): mixed { return get_object_vars($patch); }
+        });
+        $sdl = $server->getEngine()->schema()->toSDL();
+        self::assertStringContainsString("input PreferencesInput {\n  tags: [String!]\n  settings: mixed\n}", $sdl);
+        $query = 'query($p:PreferencesInput!){preview(patch:$p)}';
+        foreach ([[], ['settings' => null], ['settings' => ['flag' => false]], ['tags' => []]] as $patch) {
+            self::assertSame(['data' => ['preview' => $patch]], $server->executeQuery($query, ['p' => $patch])->toArray());
+        }
+        self::assertTrue($server->executeQuery($query, ['p' => ['tags' => null]])->hasErrors());
+        self::assertTrue($server->executeQuery($query, ['p' => ['tags' => [null]]])->hasErrors());
+    }
+
     public function testPartialUpdateBindsOnlyProvidedValuesAfterModelAuthorization(): void
     {
         if (!extension_loaded('pdo_sqlite')) {
@@ -205,7 +228,7 @@ final class InputMappingTest extends TestCase
                 #[LoadModel] Favorite $record,
                 #[UseInputType('UpdateFavorite')] FavoriteInput $data,
             ): bool {
-                $record->bind(array_filter(get_object_vars($data), static fn($value) => $value !== Undefined::VALUE));
+                $record->bind(get_object_vars($data));
                 $record->save();
                 return true;
             }
