@@ -2,7 +2,7 @@
 
 `mathsgod/light-graphql` uses `mathsgod/graphql` for code-driven GraphQL. The
 Light adapter adds controller discovery, service and user injection, access
-checks, input naming, Light DB integration and HTTP handling.
+checks, getter and input naming, JSON values, Light DB integration and HTTP handling.
 
 ## Local development
 
@@ -11,9 +11,8 @@ links the local source through a path repository. Run `composer install` and
 `composer test`. The SQLite integration test needs `pdo_sqlite`. Applications
 using Light DB should require `mathsgod/light-db:^2.4` and configure the same
 core path repository in their root composer.json during development. This branch
-needs a core checkout with weighted query complexity, named input types and
-invocation middleware. Recompile older schema caches with the matching core
-(cache format 7).
+needs a core checkout with naming strategies, argument mapping, OneOf inputs and
+invocation middleware. Recompile schema caches after updating the core.
 
 ## Server
 
@@ -40,6 +39,57 @@ For an existing core server, call `Engine::configure($engine, $relationLoader)`
 once. The callback receives a Relation, unique keys and execution context and
 returns rows with the configured foreign key. To use a custom engine with HTTP,
 pass it to `new Server(engine: $engine)`.
+
+## Getter names and JSON results
+
+Light uses `GetterNamingStrategy` on exposed methods, including root operations.
+`getUsers()` becomes `users`, `getName()` becomes `name` and `isActive()`
+becomes `active`. A prefix needs an uppercase letter after it. Names such as
+`issue()` and `getaway()` stay unchanged. Explicit names such as
+`#[Field(name: 'displayName')]` take precedence. Properties keep their names.
+
+```php
+use GraphQL\Attribute\{Argument, Field, Query, Type};
+use Light\GraphQL\Server;
+
+#[Type]
+final class Account
+{
+    #[Field]
+    public function isActive(): bool { return true; }
+
+    #[Field(outputType: '[mixed]')]
+    public function getSessions(): array { return [['device' => 'web', 'age' => 0], null]; }
+}
+
+$server = (new Server())->registerController(new class {
+    #[Query]
+    public function getAccount(): Account { return new Account(); }
+
+    #[Query(type: 'mixed!')]
+    public function getPage(#[Argument('path')] string $route): array
+    {
+        return ['path' => $route, 'items' => [], 'next' => null];
+    }
+});
+$result = $server->executeQuery('{ account { active sessions } page(path: "/home") }');
+```
+
+Light registers `mixed` as a JSON scalar. Select it without subfields.
+`mixed` represents one nullable JSON value, `mixed!` requires a value and
+`[mixed]` represents a nullable list of nullable JSON values. Native PHP
+`mixed` maps to the nullable scalar. Use `type` or `outputType` for arrays,
+untyped methods or explicit nullability. Return JSON primitives, arrays or
+plain `stdClass` objects. Map models to the fields you want to expose first.
+For a dynamic property, put `#[Field(name: 'result', outputType: 'mixed!')]`
+on the type. Set `property` as well when its PHP name differs.
+Nested values count toward the core server's `maxResultNodes` limit.
+
+To override the getter convention, pass a `GraphQL\Schema\NamingStrategy` to
+`new Server(namingStrategy: $strategy)` or `Engine::database($db, namingStrategy: $strategy)`.
+For an existing engine, configure the strategy on the core server before handing
+it to Light. A strategy that returns `$method->name` keeps the original PHP names.
+See [the controller and HTTP tests](tests/CodeFirstTest.php).
 
 ## Controllers and services
 
@@ -191,8 +241,11 @@ that depend on these tags. An explicit `ListOf` takes precedence.
 
 For JSON input use `#[Field(inputType: 'mixed')] public mixed $customFields = null;`.
 The `mixed` scalar accepts JSON values, including nested associative arrays.
-Its support is limited to inputs. See the [HTTP and SQLite tests](tests/InputMappingTest.php)
-for request variables, schema caching and partial updates after access checks.
+Controller arguments can declare `mixed $data`, `#[Argument(type: 'mixed!')] mixed $data`
+or use `@param mixed $data` on an untyped parameter. Use the core `#[Input, OneOf]`
+for mutually exclusive fields. Light's input naming rules still apply. See the
+[HTTP and SQLite tests](tests/InputMappingTest.php) for request variables,
+schema caching and partial updates after access checks.
 
 ## Light DB
 

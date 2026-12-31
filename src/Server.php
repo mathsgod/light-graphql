@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Light\GraphQL;
 
 use GraphQL\Execution\ExecutionResult;
+use GraphQL\Schema\NamingStrategy;
 use GraphQL\Server as GraphQLServer;
 use Laminas\Diactoros\Response\JsonResponse;
 use League\Container\Container as LeagueContainer;
@@ -37,9 +38,13 @@ class Server implements RequestHandlerInterface
         ?ContainerInterface $container = null,
         ?GraphQLServer $engine = null,
         ?int $maxComplexity = null,
+        ?NamingStrategy $namingStrategy = null,
     ) {
         if ($engine !== null && $maxComplexity !== null) {
             throw new \InvalidArgumentException('Configure maxComplexity on the supplied GraphQL engine.');
+        }
+        if ($engine !== null && $namingStrategy !== null) {
+            throw new \InvalidArgumentException('Configure namingStrategy on the supplied GraphQL engine.');
         }
         $this->debug = $debug;
 
@@ -54,7 +59,10 @@ class Server implements RequestHandlerInterface
         $this->cache = new Psr16Cache(new FilesystemAdapter("light", $defaultLifetime));
 
         $this->engine = $engine ? Engine::bindings($engine) : Engine::configure(
-            new GraphQLServer(maxComplexity: $maxComplexity ?? GraphQLServer::DEFAULT_MAX_COMPLEXITY)
+            new GraphQLServer(
+                maxComplexity: $maxComplexity ?? GraphQLServer::DEFAULT_MAX_COMPLEXITY,
+                namingStrategy: $namingStrategy,
+            )
         );
         $this->engine->registerScalar(UploadedFileInterface::class, new Upload());
     }

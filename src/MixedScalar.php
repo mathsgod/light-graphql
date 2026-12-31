@@ -7,9 +7,9 @@ namespace Light\GraphQL;
 use GraphQL\Attribute\ScalarType;
 use GraphQL\Schema\StructuredScalar;
 
-/** JSON values for explicit mixed input fields and mixed[] list items. */
+/** JSON values for Light inputs and results. */
 #[ScalarType('mixed')]
-final class MixedInput implements StructuredScalar
+final class MixedScalar implements StructuredScalar
 {
     public function parseValue(mixed $value): mixed
     {
@@ -20,8 +20,8 @@ final class MixedInput implements StructuredScalar
         return $value;
     }
 
-    public function serialize(mixed $value): never
+    public function serialize(mixed $value): mixed
     {
-        throw new \LogicException('The mixed scalar is input only.');
+        return $value instanceof \stdClass ? $value : $this->parseValue($value);
     }
 }

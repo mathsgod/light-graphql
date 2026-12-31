@@ -158,7 +158,9 @@ final class FeaturesTest extends TestCase
         $r = $this->server->execute('{__schema{queryType{name} mutationType{name} directives{name}} __type(name:"Entry"){kind fields(includeDeprecated:true){name type{kind ofType{name}} args{name}}} missed:__type(name:"Missing"){name}}');
         self::assertSame([], $r->errors);
         self::assertNull($r->data['missed']);
-        self::assertSame(['queryType' => ['name' => 'Query'], 'mutationType' => null, 'directives' => [['name' => 'skip'], ['name' => 'include']]], $r->data['__schema']);
+        self::assertSame(['queryType' => ['name' => 'Query'], 'mutationType' => null, 'directives' => [
+            ['name' => 'skip'], ['name' => 'include'], ['name' => 'deprecated'], ['name' => 'oneOf'],
+        ]], $r->data['__schema']);
         self::assertSame('OBJECT', $r->data['__type']['kind']);
         $fields = array_column($r->data['__type']['fields'], null, 'name');
         self::assertSame(['kind' => 'NON_NULL', 'ofType' => ['name' => 'Int']], $fields['id']['type']);

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Light\GraphQL;
 
+use GraphQL\Schema\NamingStrategy;
 use GraphQL\Server;
 use Light\Db\Database;
 use Light\GraphQL\Attribute\Relation;
@@ -22,10 +23,11 @@ final class Engine
     /** @internal Install controller bindings on a supplied engine without replacing its extensions. */
     public static function bindings(Server $server, ?Database $database = null): Server
     {
+        $server->useDefaultNamingStrategy(new GetterNamingStrategy());
         if (!$server->hasParameterResolver(LightParameters::class)) {
             $inputs = new InputMapper();
             $server->registerParameterResolver(new LightParameters($database))
-                ->registerScalar(MixedInput::class, new MixedInput())
+                ->registerScalar(MixedScalar::class, new MixedScalar())
                 ->registerTypeMapper($inputs)
                 ->extendSchema($inputs)
                 ->extendSchema(new AttributeValidation());
@@ -33,16 +35,19 @@ final class Engine
         return $server;
     }
 
+    /** @param array<class-string, array<string, class-string>> $models */
     public static function database(
         Database $db,
         array $models = [],
         ?\Closure $relationLoader = null,
         int $maxComplexity = Server::DEFAULT_MAX_COMPLEXITY,
+        ?NamingStrategy $namingStrategy = null,
     ): Server {
         $mapper = new LightPropertyType($db);
         $relationLoader ??= static fn(Relation $r, array $keys) =>
             $r->type::on($db)->query()->whereIn($r->foreignKey, $keys);
-        return self::configure(new Server(propertyType: $mapper(...), maxComplexity: $maxComplexity), $relationLoader, $db)
+        $server = new Server(propertyType: $mapper(...), maxComplexity: $maxComplexity, namingStrategy: $namingStrategy);
+        return self::configure($server, $relationLoader, $db)
             ->extendSchema(new LightQueryMapper($models));
     }
 }

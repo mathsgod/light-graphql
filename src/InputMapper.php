@@ -10,13 +10,14 @@ use phpDocumentor\Reflection\{DocBlockFactory, DocBlockFactoryInterface, Type};
 use phpDocumentor\Reflection\DocBlock\Tags\{Param, Var_};
 use phpDocumentor\Reflection\Types;
 
-/** Light's property-based inputs and the @var / @param lists in framework code. */
+/** Light's property-based inputs, @var / @param lists and JSON results. */
 final class InputMapper extends SchemaExtension implements TypeMapper
 {
     private ?DocBlockFactoryInterface $docs = null;
     /** @var array<class-string, Types\Context> */
     private array $contexts = [];
 
+    /** @param \ReflectionClass<object> $class */
     public function inputName(\ReflectionClass $class): ?string
     {
         // Keep the original names of constructor-based core inputs.
@@ -24,13 +25,16 @@ final class InputMapper extends SchemaExtension implements TypeMapper
         return !$class->getConstructor() && !str_ends_with($name, 'Input') ? $name . 'Input' : null;
     }
 
-    public function map(\ReflectionMethod|\ReflectionProperty|\ReflectionParameter $member, bool $input): ?ListOf
+    public function map(\ReflectionMethod|\ReflectionProperty|\ReflectionParameter $member, bool $input): string|ListOf|null
     {
+        $type = $member instanceof \ReflectionMethod ? $member->getReturnType() : $member->getType();
+        if ($type instanceof \ReflectionNamedType && $type->getName() === 'mixed') {
+            return 'mixed';
+        }
         if (!$input || $member instanceof \ReflectionMethod) {
             return null;
         }
-        $type = $member->getType();
-        if (!$type instanceof \ReflectionNamedType || !in_array($type->getName(), ['array', 'iterable'], true)) {
+        if ($type !== null && (!$type instanceof \ReflectionNamedType || !in_array($type->getName(), ['array', 'iterable'], true))) {
             return null;
         }
         $parameter = $member instanceof \ReflectionParameter;
@@ -47,13 +51,13 @@ final class InputMapper extends SchemaExtension implements TypeMapper
                 continue;
             }
             if ($tag instanceof Param || $tag instanceof Var_) {
-                return $this->asList($tag->getType());
+                return $this->documentedInput($tag->getType(), $type === null);
             }
         }
         return null;
     }
 
-    private function asList(?Type $type): ?ListOf
+    private function documentedInput(?Type $type, bool $untyped): string|ListOf|null
     {
         if ($type instanceof Types\Nullable) {
             $type = $type->getActualType();
@@ -61,10 +65,13 @@ final class InputMapper extends SchemaExtension implements TypeMapper
             $types = array_filter(iterator_to_array($type), static fn(Type $part) => !$part instanceof Types\Null_);
             $type = count($types) === 1 ? reset($types) : null;
         }
+        if ($untyped) {
+            return $type instanceof Types\Mixed_ ? 'mixed' : null;
+        }
         if (!$type instanceof Types\Array_ || ($type->getOriginalKeyType() && !$type->getOriginalKeyType() instanceof Types\Integer)) {
             return null;
         }
         $item = $type->getValueType();
-        return new ListOf($item instanceof Types\Mixed_ ? MixedInput::class : ltrim((string) $item, '\\'));
+        return new ListOf($item instanceof Types\Mixed_ ? MixedScalar::class : ltrim((string) $item, '\\'));
     }
 }
