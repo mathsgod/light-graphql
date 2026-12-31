@@ -11,8 +11,9 @@ links the local source through a path repository. Run `composer install` and
 `composer test`. The SQLite integration test needs `pdo_sqlite`. Applications
 using Light DB should require `mathsgod/light-db:^2.4` and configure the same
 core path repository in their root composer.json during development. This branch
-needs a core checkout with named input types and invocation middleware.
-Recompile older schema caches with the matching core (cache format 6).
+needs a core checkout with weighted query complexity, named input types and
+invocation middleware. Recompile older schema caches with the matching core
+(cache format 7).
 
 ## Server
 
@@ -259,3 +260,35 @@ Pagination accepts arrays or immutable countable queries with offset and limit.
 The server fetches rows only for `items` and computes the count only for metadata that needs it.
 Each selected relation batches keys across its parent list and caches matches within one operation.
 For a to-one relation omit `many: true` and supply the local foreign key and remote unique key.
+
+## Query complexity
+
+`#[Paginate]` automatically multiplies the cost of the fields inside `items`
+by the requested `limit` or the configured `defaultLimit`. The page field,
+`items` itself and metadata such as `total` count once per selection.
+The default `maxComplexity` is 10000. A request above the limit fails before
+the controller method or any relation loader runs. The separate `maxLimit`
+still bounds each page.
+
+```php
+use Light\GraphQL\Server;
+
+$engine = Engine::database($db, maxComplexity: 100);
+$server = (new Server(engine: $engine))->registerController(new CustomerDirectory($db));
+$query = 'query Page($n:Int!){customers(limit:$n){items{id name} total}}';
+$score = $server->calculateComplexity($query, ['n' => 10], 'Page'); // 23
+$result = $server->executeQuery($query, ['n' => 50], 'Page');
+echo $result->complexity; // 103, rejected
+```
+
+For controllers that use the default engine, use `new Server(maxComplexity: 100)`.
+For the Light DB models above, `Engine::database()` configures column inference
+and the limit together. Set the limit on the engine whenever you supply one.
+Passing both `engine` and `maxComplexity` to the adapter raises an exception.
+
+Use `#[\GraphQL\Attribute\Complexity(cost: 5)]` on a paginated query to change
+its base cost. The automatic `limit` multiplier on `items` remains in force.
+For ordinary lists, add `#[\GraphQL\Attribute\Complexity(multiplier: 'limit')]`
+to a method accepting a positive `int $limit`. See the
+[pagination and HTTP tests](tests/ComplexityTest.php) for aliases, fragments
+and cached schemas.

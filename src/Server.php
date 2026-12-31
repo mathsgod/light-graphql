@@ -36,7 +36,11 @@ class Server implements RequestHandlerInterface
         bool $debug = false,
         ?ContainerInterface $container = null,
         ?GraphQLServer $engine = null,
+        ?int $maxComplexity = null,
     ) {
+        if ($engine !== null && $maxComplexity !== null) {
+            throw new \InvalidArgumentException('Configure maxComplexity on the supplied GraphQL engine.');
+        }
         $this->debug = $debug;
 
         if ($container) {
@@ -49,7 +53,9 @@ class Server implements RequestHandlerInterface
 
         $this->cache = new Psr16Cache(new FilesystemAdapter("light", $defaultLifetime));
 
-        $this->engine = $engine ? Engine::bindings($engine) : Engine::configure(new GraphQLServer());
+        $this->engine = $engine ? Engine::bindings($engine) : Engine::configure(
+            new GraphQLServer(maxComplexity: $maxComplexity ?? GraphQLServer::DEFAULT_MAX_COMPLEXITY)
+        );
         $this->engine->registerScalar(UploadedFileInterface::class, new Upload());
     }
 
@@ -114,6 +120,11 @@ class Server implements RequestHandlerInterface
     public function getCache(): CacheInterface
     {
         return $this->cache;
+    }
+
+    public function calculateComplexity(string $query, array $variables = [], ?string $operationName = null): int
+    {
+        return $this->engine->calculateComplexity($query, $variables, $operationName);
     }
 
     /** @param array<string, mixed> $variables */

@@ -33,12 +33,16 @@ final class Engine
         return $server;
     }
 
-    public static function database(Database $db, array $models = [], ?\Closure $relationLoader = null): Server
-    {
+    public static function database(
+        Database $db,
+        array $models = [],
+        ?\Closure $relationLoader = null,
+        int $maxComplexity = Server::DEFAULT_MAX_COMPLEXITY,
+    ): Server {
         $mapper = new LightPropertyType($db);
         $relationLoader ??= static fn(Relation $r, array $keys) =>
             $r->type::on($db)->query()->whereIn($r->foreignKey, $keys);
-        return self::configure(new Server(propertyType: $mapper(...)), $relationLoader, $db)
+        return self::configure(new Server(propertyType: $mapper(...), maxComplexity: $maxComplexity), $relationLoader, $db)
             ->extendSchema(new LightQueryMapper($models));
     }
 }

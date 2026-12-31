@@ -26,11 +26,14 @@ final class LightTest extends TestCase
         $pdo->exec("INSERT INTO Purchase VALUES(3,2),(4,2)");
         $db = new \Light\Db\Database($pdo);
         $controller = new class ($db) {
+            public int $pageCalls = 0;
+
             public function __construct(private \Light\Db\Database $db) {}
 
             #[Query,Paginate(Customer::class)]
             public function page(?CustomerFilter $filter = null, CustomerOrder $orderBy = CustomerOrder::ID, bool $descending = false): \Light\Db\Query
             {
+                ++$this->pageCalls;
                 $query = Customer::on($this->db)->query();
                 return ($filter?->apply($query) ?? $query)->orderBy($orderBy->value, $descending);
             }
@@ -41,7 +44,11 @@ final class LightTest extends TestCase
                 return Customer::on($this->db)->query(['id' => 2]);
             }
         };
-        $server = Engine::database($db, [$controller::class => ['customers' => Customer::class]])->register($controller);
+        $server = Engine::database($db, [$controller::class => ['customers' => Customer::class]], maxComplexity: 50)->register($controller);
+        $expensive = $server->execute('{page(limit:20){items{id purchases{id}} total}}');
+        self::assertSame(63, $expensive->complexity);
+        self::assertTrue($expensive->hasErrors());
+        self::assertSame(0, $controller->pageCalls);
         self::assertSame(['data' => ['page' => ['items' => [['id' => '2', 'purchases' => [['id' => '3'], ['id' => '4']]]], 'total' => 2]]], $server->execute('{page(limit:1,page:2){items{id purchases{id}} total}}')->toArray());
         self::assertSame(['page' => ['items' => [['name' => 'Bob']], 'total' => 1]], $server->execute('{page(filter:{age:22}){items{name} total}}')->data);
         self::assertSame(['page' => ['items' => [['name' => 'Bob'], ['name' => 'Ada']]]], $server->execute('{page(orderBy:NAME,descending:true){items{name}}}')->data);

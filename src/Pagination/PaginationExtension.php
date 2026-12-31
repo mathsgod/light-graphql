@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Light\GraphQL\Pagination;
 
+use GraphQL\Attribute\Complexity;
 use GraphQL\Exception\UserError;
 use GraphQL\Middleware\FieldRequest;
 use GraphQL\Schema\{Builder, QueryMapping, SchemaExtension};
@@ -27,7 +28,7 @@ final class PaginationExtension extends SchemaExtension
         return new QueryMapping($type . '!', [
             'page' => ['type' => 'Int!', 'default' => 1],
             'limit' => ['type' => 'Int!', 'default' => $config->defaultLimit],
-        ], ['maxLimit' => $config->maxLimit]);
+        ], ['maxLimit' => $config->maxLimit], new Complexity(multiplier: 'limit', listField: 'items'));
     }
 
     public function validateArguments(array $arguments, array $options): void
