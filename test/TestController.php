@@ -2,7 +2,7 @@
 
 namespace Controllers;
 
-use TheCodingMachine\GraphQLite\Annotations\Query;
+use GraphQL\Attribute\Query;
 
 class TestController
 {

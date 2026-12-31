@@ -1,118 +1,261 @@
-# Light GraphQL
+# mathsgod/light-graphql
 
-A lightweight GraphQL server library for PHP 8.3+, built on top of [`thecodingmachine/graphqlite`](https://graphqlite.thecodingmachine.com/).
+`mathsgod/light-graphql` uses `mathsgod/graphql` for code-driven GraphQL. The
+Light adapter adds controller discovery, service and user injection, access
+checks, input naming, Light DB integration and HTTP handling.
 
-## Requirements
+## Local development
 
-- PHP 8.3+
+Check out the matching core in `../graphql` alongside this repository. Composer
+links the local source through a path repository. Run `composer install` and
+`composer test`. The SQLite integration test needs `pdo_sqlite`. Applications
+using Light DB should require `mathsgod/light-db:^2.4` and configure the same
+core path repository in their root composer.json during development. This branch
+needs a core checkout with named input types and invocation middleware.
+Recompile older schema caches with the matching core (cache format 6).
 
-## Installation
-
-```bash
-composer require mathsgod/light-graphql
-```
-
-## Dependencies
-
-| Package | Purpose |
-|---|---|
-| `thecodingmachine/graphqlite` | GraphQL schema generation via PHP attributes |
-| `league/container` | Dependency injection container |
-| `symfony/cache` | Schema caching |
-| `ecodev/graphql-upload` | File upload support (multipart/form-data) |
-| `laminas/laminas-diactoros` | PSR-7 HTTP request/response |
-
-## Usage
-
-### Define a Controller
-
-Use `#[Query]` and `#[Mutation]` attributes from GraphQLite to define your GraphQL fields:
+## Server
 
 ```php
-namespace Controllers;
+use GraphQL\Attribute\Query;
+use Light\GraphQL\Server;
 
-use TheCodingMachine\GraphQLite\Annotations\Query;
-
-class UserController
-{
+$server = new Server();
+$server->registerController(new class {
     #[Query]
-    public function hello(): string
-    {
-        return 'world';
-    }
-}
+    public function hello(): string { return 'world'; }
+});
+$result = $server->executeQuery('{hello}')->toArray();
 ```
 
-### Execute a Query Directly
+Pass a PSR-7 request to `$server->handle($request)` for a JSON response. HTTP
+resolvers receive the request as context. The adapter supports a single JSON or
+pre-parsed operation and multipart uploads with PSR-7 files, operations and map.
+Use `UploadedFileInterface` for an Upload argument. The container and PSR-16
+cache remain available through `getContainer()` and `getCache()`. Register the
+engine before compiling or loading a schema cache.
+
+For an existing core server, call `Engine::configure($engine, $relationLoader)`
+once. The callback receives a Relation, unique keys and execution context and
+returns rows with the configured foreign key. To use a custom engine with HTTP,
+pass it to `new Server(engine: $engine)`.
+
+## Controllers and services
 
 ```php
-require_once __DIR__ . '/vendor/autoload.php';
+use Light\GraphQL\Server;
 
-$server = new \Light\GraphQL\Server();
-$server->getSchemaFactory()->addNamespace('Controllers');
-
-$result = $server->executeQuery('{ hello }');
-print_r($result->toArray());
+$server = new Server(container: $container);
+$server->addControllerNamespace('App\\GraphQL\\Controller')
+    ->registerController(App\Reports\ReportController::class);
 ```
 
-### Handle a PSR-7 Request
+Discovery scans a Composer namespace and its children for instantiable classes
+with public `#[Query]`, `#[Mutation]` or `#[Subscription]` methods. Classes implementing
+`Light\GraphQL\ExplicitController` or `Light\Framework\GraphQL\ExplicitController`
+require a League Container definition or a manual `registerController()` call.
+Repeated registrations through the adapter keep the first registration per class.
+Register classes to resolve through PSR-11 on first use in each execution. The
+container controls whether the instance is shared. Passing an object shares it
+across executions.
 
-`Server` implements `Psr\Http\Server\RequestHandlerInterface` and supports both `application/json` and `multipart/form-data` (file uploads):
+Use `#[Autowire] Clock $clock` for a typed service or `#[Autowire('prefix')] string $prefix`
+for a container ID. The request, Light context, container and active authentication
+and authorization services can also be injected by type. A missing service uses
+the PHP parameter default when available. Autowired parameters and `#[InjectUser]`
+are hidden from the GraphQL schema.
+
+## Authentication and access checks
+
+Adopt `Light\GraphQL\Security\AuthenticationInterface` for `isLogged(): bool` and
+`getUser(): ?object`, and `Light\GraphQL\Security\AuthorizationInterface` for
+`isAllowed(string $right, mixed $subject = null): bool`. An authentication service
+implementing both interfaces also supplies authorization. Use `setAuthorization()`
+for a separate policy service. Both setters accept a service, a factory receiving
+the current PSR-7 request (or `null` for a direct call), or `null` to clear the setting.
+Factories must return the corresponding service even for guests. A guest's
+authentication service returns `false` from `isLogged()` and `null` from `getUser()`.
 
 ```php
-$server = new \Light\GraphQL\Server();
-$server->getSchemaFactory()->addNamespace('Controllers');
+use Light\GraphQL\Security\AuthenticationInterface;
+use Psr\Http\Message\ServerRequestInterface;
 
-// $request is a PSR-7 ServerRequestInterface
-$response = $server->handle($request);
-```
-
-### Constructor Options
-
-```php
-$server = new \Light\GraphQL\Server(
-    defaultLifetime: 15,   // Schema cache TTL in seconds (default: 15)
-    debug: false,          // Enable debug mode (default: false)
-    container: null        // Custom PSR-11 container (default: League\Container)
+$server->setAuthentication(
+    static fn(?ServerRequestInterface $request): AuthenticationInterface =>
+        $authFactory->forRequest($request)
 );
 ```
 
-#### Debug Mode
+`handle()` and `executeQuery()` build a fresh context for each call. Use a factory
+when the server handles multiple identities. HTTP resolvers using the core
+`#[Context]` receive the PSR-7 request. Direct calls to the underlying core bypass
+the adapter's factories, so pass `context: new Light\GraphQL\Context($auth, container: $container)`
+to `execute()` or `subscribe()`.
 
-When `debug: true`, error responses include the exception message and stack trace in the `extensions` field:
+### Protecting a mutation
 
-```json
+Use `GraphQL\Attribute` for schema declarations and `Light\GraphQL\Attribute` for
+Light services, model lookups and access checks. Permission scanners should
+inspect `Light\GraphQL\Attribute\Right::class`.
+
+```php
+use GraphQL\Attribute\{Mutation, Query};
+use Light\GraphQL\Attribute\{Autowire, FailWith, InjectUser, LoadModel, Logged, Right, Security};
+use App\Model\User;
+use App\Service\AccountService;
+
+final class AccountController
 {
-  "errors": [
+    #[Query, Logged, FailWith(null)]
+    public function myName(#[InjectUser] User $viewer): string
     {
-      "message": "Something went wrong",
-      "extensions": {
-        "trace": [...]
-      }
+        return $viewer->name;
     }
-  ]
+
+    #[Mutation, Logged, Right('user.delete')]
+    #[Security('obj.canDelete(user)', failWith: false)]
+    public function deleteUser(#[LoadModel] User $obj, #[Autowire] AccountService $accounts): bool
+    {
+        return $accounts->delete($obj);
+    }
 }
 ```
 
-### Error Responses
+The public mutation is `deleteUser(id: Int!): Boolean!`. Execution proceeds in this order.
 
-All responses follow the standard GraphQL error format and always return HTTP 200:
+1. `#[Logged]` checks login and every `#[Right]` checks its permission before
+   parameter resolution or controller creation.
+2. `#[InjectUser]` supplies the current user. A nullable parameter accepts a
+   guest. A required user is checked before model lookups, even when declared last.
+   `#[LoadModel]` loads a required Light DB model by integer ID. Use
+   `#[LoadModel('customerId')]` to rename the public argument. A missing row
+   raises `Record not found.`
+3. `#[Security]` evaluates a trusted Symfony ExpressionLanguage expression before
+   the method runs. Use PHP parameter names, `this`, `user`, `authenticationService`,
+   `authorizationService`, `is_logged()` or `is_granted("permission", obj)`.
+   The reserved variables take precedence over client arguments. Every expression
+   must return a boolean and pass for the method to run.
+4. A denied access check raises a GraphQL error by default. `#[FailWith(false)]`
+   or `#[FailWith(null)]` supplies a field fallback. The framework's
+   `#[FailWith(['value' => null])]` form also works. A per-expression `failWith`
+   overrides the field fallback. A null fallback makes the field nullable.
+   Lookup and resolver errors still propagate.
 
-```json
+## Input type mapping
+
+Use the core attributes for both constructor and property inputs. Run
+`php examples/InputMapping.php` for a [complete create and update example](examples/InputMapping.php).
+
+```php
+use GraphQL\Attribute\{Field, Input, ListOf, UseInputType};
+use GraphQL\Undefined;
+
+#[Input(name: 'CreateUserInput', default: true)]
+#[Input(name: 'UpdateUserInput')]
+#[Input(name: 'UpdateMyInput')]
+final class UserInput
 {
-  "errors": [
-    { "message": "..." }
-  ]
+    #[Field(for: 'CreateUserInput', inputType: 'String!')]
+    #[Field(for: 'UpdateUserInput')]
+    public string|Undefined $username = Undefined::VALUE;
+
+    #[Field(for: 'CreateUserInput'), ListOf('string')]
+    public array $roles = [];
+
+    #[Field]
+    public string|null|Undefined $phone = Undefined::VALUE;
 }
 ```
 
-## API
+| Controller parameter | GraphQL argument | Allowed fields |
+| --- | --- | --- |
+| `UserInput $data` | `data: CreateUserInput!` | `username` (required), `roles`, `phone` |
+| `#[UseInputType('UpdateUserInput')] UserInput $data` | `data: UpdateUserInput!` | `username`, `phone` |
+| `#[UseInputType(inputType: 'UpdateMyInput')] UserInput $data` | `data: UpdateMyInput!` | `phone` |
 
-| Method | Description |
-|---|---|
-| `getSchemaFactory(): SchemaFactory` | Returns the GraphQLite SchemaFactory for adding namespaces |
-| `getContainer(): ContainerInterface` | Returns the DI container |
-| `getCache(): CacheInterface` | Returns the PSR-16 cache instance |
-| `executeQuery(?string $query, array $variables, ?string $operationName): ExecutionResult` | Execute a GraphQL query directly |
-| `handle(ServerRequestInterface $request): ResponseInterface` | Handle a PSR-7 HTTP request |
-| `executeGraphQLRequest(ServerRequestInterface $request): ResponseInterface` | Process a pre-parsed PSR-7 request (used internally by `handle()`) |
+With `UpdateMyInput`, omitting `phone` leaves it at `Undefined::VALUE`. Passing
+`phone: null` clears the value. Model binding code should compare against
+`GraphQL\Undefined::VALUE` by identity and apply only the model's writable
+fields. This preserves explicit `null`, `false`, zero and empty strings. PHP
+defaults on excluded properties can still exist on the class.
+
+For an unnamed `#[Input]` class without a constructor, Light appends `Input`
+unless the class name already ends with it. Constructor inputs keep their PHP
+short name. An explicit name takes precedence in both cases.
+
+Prefer `#[ListOf(Setting::class)]` for typed lists. Light also reads PHPDoc lists
+such as `@var string[]|null` and `@param Setting[] $fields` with phpDocumentor
+during schema construction. Keep PHP comments enabled when compiling schemas
+that depend on these tags. An explicit `ListOf` takes precedence.
+
+For JSON input use `#[Field(inputType: 'mixed')] public mixed $customFields = null;`.
+The `mixed` scalar accepts JSON values, including nested associative arrays.
+Its support is limited to inputs. See the [HTTP and SQLite tests](tests/InputMappingTest.php)
+for request variables, schema caching and partial updates after access checks.
+
+## Light DB
+
+`Engine::database($db)` selects the database for `#[LoadModel]` and enables SQL
+column inference for explicitly exposed fields and a default whereIn loader.
+Without an explicit database, `#[LoadModel]` uses the model's default `Get()`.
+Supply a scoped loader via `relationLoader:`
+for tenant or permission filtering. Batch reads can precede nested middleware.
+Use explicit field types for unsupported columns or conversions.
+
+For an unpaginated method returning `Light\Db\Query`, use the core attribute
+`#[ListOf(Customer::class)]` or map the method when creating the engine, e.g.
+`Engine::database($db, [DirectoryController::class => ['customers' => Customer::class]])`.
+The model determines the GraphQL list element type. The method's PHP return
+type determines list nullability. Recompile cached schemas when mappings change.
+
+## Paginated Light queries
+
+The following example uses the two types in [CustomerFilter.php](examples/CustomerFilter.php).
+Load the example file before registering the controller. The filter accepts equality conditions on name and age.
+The order enum allows only ID and NAME. Apply application-specific access restrictions to the base query and related rows.
+
+```php
+use Examples\{CustomerFilter, CustomerOrder};
+use GraphQL\Attribute\{Fields, Query, Type};
+use Light\GraphQL\Attribute\{Paginate, Relation};
+use Light\GraphQL\Engine;
+use Light\Db\{Database, Model, Query as DbQuery};
+
+#[Type, Fields('id')]
+class Purchase extends Model {}
+
+#[Type, Fields('id', 'name', 'age')]
+#[Relation('purchases', Purchase::class, 'id', 'customer_id', many: true)]
+class Customer extends Model {}
+
+final class CustomerDirectory
+{
+    public function __construct(private Database $db) {}
+
+    #[Query, Paginate(Customer::class, defaultLimit: 20, maxLimit: 100)]
+    public function customers(
+        ?CustomerFilter $filter = null,
+        CustomerOrder $orderBy = CustomerOrder::ID,
+        bool $descending = false,
+    ): DbQuery {
+        $query = Customer::on($this->db)->query();
+        return ($filter?->apply($query) ?? $query)->orderBy($orderBy->value, $descending);
+    }
+}
+
+$engine = Engine::database($db)->register(new CustomerDirectory($db));
+```
+
+```graphql
+{
+  customers(filter: {age: 22}, orderBy: NAME, page: 1, limit: 10) {
+    items { id name purchases { id } }
+    total page perPage lastPage hasMore
+  }
+}
+```
+
+Pagination accepts arrays or immutable countable queries with offset and limit.
+The server fetches rows only for `items` and computes the count only for metadata that needs it.
+Each selected relation batches keys across its parent list and caches matches within one operation.
+For a to-one relation omit `many: true` and supply the local foreign key and remote unique key.

@@ -1,36 +1,42 @@
 <?php
 
+declare(strict_types=1);
 
 namespace Light\GraphQL;
 
-use Exception;
-use GQL\Type\MixedTypeMapperFactory;
-use GraphQL\Error\DebugFlag;
-use GraphQL\Executor\ExecutionResult;
-use GraphQL\GraphQL;
-use GraphQL\Upload\UploadMiddleware;
+use GraphQL\Execution\ExecutionResult;
+use GraphQL\Server as GraphQLServer;
 use Laminas\Diactoros\Response\JsonResponse;
 use League\Container\Container as LeagueContainer;
 use League\Container\ReflectionContainer;
+use Light\GraphQL\Security\{AuthenticationInterface, AuthorizationInterface};
 use Psr\Container\ContainerInterface;
+use Psr\Http\Message\UploadedFileInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 use Psr\SimpleCache\CacheInterface;
 use Symfony\Component\Cache\Adapter\FilesystemAdapter;
 use Symfony\Component\Cache\Psr16Cache;
-use TheCodingMachine\GraphQLite\SchemaFactory;
 
 class Server implements RequestHandlerInterface
 {
 
     protected ContainerInterface $container;
     protected CacheInterface $cache;
-    protected SchemaFactory $factory;
+    private GraphQLServer $engine;
+    /** @var array<class-string, true> */
+    private array $registered = [];
+    private AuthenticationInterface|\Closure|null $authentication = null;
+    private AuthorizationInterface|\Closure|null $authorization = null;
     protected bool $debug;
 
-    public function __construct(int $defaultLifetime = 15, bool $debug = false, ?ContainerInterface $container = null)
-    {
+    public function __construct(
+        int $defaultLifetime = 15,
+        bool $debug = false,
+        ?ContainerInterface $container = null,
+        ?GraphQLServer $engine = null,
+    ) {
         $this->debug = $debug;
 
         if ($container) {
@@ -43,15 +49,61 @@ class Server implements RequestHandlerInterface
 
         $this->cache = new Psr16Cache(new FilesystemAdapter("light", $defaultLifetime));
 
-        $this->factory = new SchemaFactory($this->cache, $this->container);
-
-        $this->factory->addRootTypeMapperFactory(new MixedTypeMapperFactory);
-        $this->factory->prodMode();
+        $this->engine = $engine ? Engine::bindings($engine) : Engine::configure(new GraphQLServer());
+        $this->engine->registerScalar(UploadedFileInterface::class, new Upload());
     }
 
-    public function getSchemaFactory(): SchemaFactory
+    public function addControllerNamespace(string $namespace): self
     {
-        return $this->factory;
+        foreach ((new ControllerDiscovery($this->container))->discover($namespace) as $class) {
+            $this->registerController($class);
+        }
+        return $this;
+    }
+
+    /**
+     * A class is resolved lazily per execution. An explicit object is shared.
+     * @param class-string|object $controller
+     */
+    public function registerController(object|string $controller): self
+    {
+        $class = is_string($controller) ? $controller : $controller::class;
+        if (isset($this->registered[$class])) {
+            return $this;
+        }
+        if (is_object($controller)) {
+            $this->engine->register($controller);
+        } else {
+            $container = $this->container;
+            $this->engine->registerControllerFactory($class, static function () use ($container, $class): object {
+                if ($container->has($class)) {
+                    return $container->get($class);
+                }
+                // Autowire unregistered controllers without changing the supplied container.
+                return (new LeagueContainer())->delegate($container)->delegate(new ReflectionContainer())->get($class);
+            });
+        }
+        $this->registered[$class] = true;
+        return $this;
+    }
+
+    /** @param AuthenticationInterface|(\Closure(?ServerRequestInterface): AuthenticationInterface)|null $authentication */
+    public function setAuthentication(AuthenticationInterface|\Closure|null $authentication): self
+    {
+        $this->authentication = $authentication;
+        return $this;
+    }
+
+    /** @param AuthorizationInterface|(\Closure(?ServerRequestInterface): AuthorizationInterface)|null $authorization */
+    public function setAuthorization(AuthorizationInterface|\Closure|null $authorization): self
+    {
+        $this->authorization = $authorization;
+        return $this;
+    }
+
+    public function getEngine(): GraphQLServer
+    {
+        return $this->engine;
     }
 
     public function getContainer(): ContainerInterface
@@ -64,68 +116,54 @@ class Server implements RequestHandlerInterface
         return $this->cache;
     }
 
-    public function executeQuery(?string $query, array $variables = [], ?string $operationName = null): ExecutionResult
-    {
-        return GraphQL::executeQuery($this->factory->createSchema(), $query, null, null, $variables, $operationName);
+    /** @param array<string, mixed> $variables */
+    public function executeQuery(
+        ?string $query,
+        array $variables = [],
+        ?string $operationName = null,
+        ?ServerRequestInterface $request = null,
+    ): ExecutionResult {
+        $authentication = $this->authentication;
+        if ($authentication instanceof \Closure) {
+            $authentication = $authentication($request)
+                ?? throw new \UnexpectedValueException('The authentication factory must return an authentication service.');
+        }
+        $authorization = $this->authorization;
+        if ($authorization instanceof \Closure) {
+            // Never fall back to a combined service when a separate policy factory fails.
+            $authorization = $authorization($request)
+                ?? throw new \UnexpectedValueException('The authorization factory must return an authorization service.');
+        }
+        $services = new Context($authentication, $authorization, $this->container);
+        $context = $request?->withAttribute(Context::class, $services) ?? $services;
+        return $this->engine->execute($query ?? '', $variables, $operationName, $context);
     }
 
     public function handle(ServerRequestInterface $request): ResponseInterface
     {
-        $uploadMiddleware = new UploadMiddleware();
-
-        $inner = new class($this) implements RequestHandlerInterface {
-            public function __construct(private Server $server) {}
-            public function handle(ServerRequestInterface $request): ResponseInterface
-            {
-                return $this->server->executeGraphQLRequest($request);
-            }
-        };
-
-        try {
-            return $uploadMiddleware->process($request, $inner);
-        } catch (Exception $e) {
-            return $this->buildErrorResponse($e);
-        }
+        return $this->executeGraphQLRequest($request);
     }
 
     public function executeGraphQLRequest(ServerRequestInterface $request): ResponseInterface
     {
-        // Use pre-parsed body (e.g. from UploadMiddleware) or decode JSON body
-        $body = $request->getParsedBody()
-            ?? json_decode($request->getBody()->getContents(), true);
-
-        if (!is_array($body)) {
-            return new JsonResponse(['errors' => [['message' => 'Invalid request body.']]], 200);
-        }
-
-        $query = $body['query'] ?? null;
-        $variables = is_array($body['variables'] ?? []) ? ($body['variables'] ?? []) : [];
-        $operationName = $body['operationName'] ?? null;
-
-        if ($query === null) {
-            return new JsonResponse(['errors' => [['message' => 'Missing query in request.']]], 200);
-        }
-
         try {
-            $result = $this->executeQuery($query, $variables, $operationName);
-            if ($this->debug) {
-                $data = $result->toArray(DebugFlag::INCLUDE_DEBUG_MESSAGE | DebugFlag::INCLUDE_TRACE);
-            } else {
-                $data = $result->toArray();
+            $body = $request->getParsedBody() ?? json_decode($request->getBody()->getContents(), true);
+            if (is_array($body) && array_key_exists('operations', $body)) {
+                $body = Upload::operation($body, $request->getUploadedFiles());
             }
-
-            return new JsonResponse($data, 200, [], JSON_UNESCAPED_UNICODE);
-        } catch (Exception $e) {
-            return $this->buildErrorResponse($e);
+        } catch (\InvalidArgumentException|\JsonException) {
+            $body = null;
         }
-    }
-
-    private function buildErrorResponse(Exception $e): ResponseInterface
-    {
-        $error = $this->debug
-            ? ['message' => $e->getMessage(), 'extensions' => ['trace' => $e->getTrace()]]
-            : ['message' => 'An internal server error occurred.'];
-
-        return new JsonResponse(['errors' => [$error]], 200);
+        if (!is_array($body) || !is_string($body['query'] ?? null)
+            || !is_array($body['variables'] ?? []) || !is_string($body['operationName'] ?? '')) {
+            return new JsonResponse(['errors' => [['message' => 'Invalid request body.']]]);
+        }
+        try {
+            $result = $this->executeQuery($body['query'], $body['variables'] ?? [], $body['operationName'] ?? null, $request);
+            return new JsonResponse($result->toArray(), 200, [], JSON_UNESCAPED_UNICODE);
+        } catch (\Throwable $e) {
+            $message = $this->debug ? $e->getMessage() : 'An internal server error occurred.';
+            return new JsonResponse(['errors' => [['message' => $message]]]);
+        }
     }
 }

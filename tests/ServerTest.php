@@ -8,7 +8,7 @@ use Light\GraphQL\Server;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
 use Psr\SimpleCache\CacheInterface;
-use TheCodingMachine\GraphQLite\SchemaFactory;
+use Controllers\TestController;
 
 class ServerTest extends TestCase
 {
@@ -17,12 +17,12 @@ class ServerTest extends TestCase
     protected function setUp(): void
     {
         $this->server = new Server();
-        $this->server->getSchemaFactory()->addNamespace('Controllers');
+        $this->server->getEngine()->register(new TestController());
     }
 
-    public function testGetSchemaFactoryReturnsSchemaFactory(): void
+    public function testEngine(): void
     {
-        $this->assertInstanceOf(SchemaFactory::class, $this->server->getSchemaFactory());
+        $this->assertInstanceOf(\GraphQL\Server::class, $this->server->getEngine());
     }
 
     public function testGetContainerReturnsContainerInterface(): void
@@ -94,10 +94,10 @@ class ServerTest extends TestCase
         $this->assertArrayHasKey('errors', $data);
     }
 
-    public function testHandleDebugModeIncludesDebugInfo(): void
+    public function testHandleInDebugMode(): void
     {
         $server = new Server(15, true);
-        $server->getSchemaFactory()->addNamespace('Controllers');
+        $server->getEngine()->register(new TestController());
 
         $stream = new Stream('php://temp', 'rw');
         $stream->write(json_encode(['query' => '{ hello }']));
@@ -113,5 +113,29 @@ class ServerTest extends TestCase
         $this->assertSame(200, $response->getStatusCode());
         $data = json_decode((string) $response->getBody(), true);
         $this->assertSame('world', $data['data']['hello']);
+    }
+
+    public function testUploadAndInvalidPaths(): void
+    {
+        $this->server->getEngine()->register(new class {
+            #[\GraphQL\Attribute\Mutation]
+            public function upload(\Psr\Http\Message\UploadedFileInterface $file): string
+            {
+                return $file->getClientFilename();
+            }
+        });
+        $file = new \Laminas\Diactoros\UploadedFile(new Stream('php://temp', 'rw'), 0, UPLOAD_ERR_OK, 'example.txt');
+        $body = [
+            'operations' => json_encode(['query' => 'mutation($f:Upload!){upload(file:$f)}', 'variables' => ['f' => null]]),
+            'map' => '{"0":["variables.f"]}',
+        ];
+        $request = new ServerRequest([], [$file], '/', 'POST', 'php://temp', [], [], [], $body);
+        $response = $this->server->handle($request);
+        self::assertSame(['data' => ['upload' => 'example.txt']], json_decode((string) $response->getBody(), true));
+        foreach (['query', 'variables.missing', 'variables.f.bad'] as $path) {
+            $body['map'] = json_encode([[$path]]);
+            $response = $this->server->handle($request->withParsedBody($body));
+            self::assertArrayHasKey('errors', json_decode((string) $response->getBody(), true));
+        }
     }
 }
