@@ -12,6 +12,7 @@ use League\Container\Container as LeagueContainer;
 use League\Container\ReflectionContainer;
 use Light\GraphQL\Security\{AuthenticationInterface, AuthorizationInterface};
 use Psr\Container\ContainerInterface;
+use Psr\EventDispatcher\EventDispatcherInterface;
 use Psr\Http\Message\UploadedFileInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Message\ResponseInterface;
@@ -39,6 +40,7 @@ class Server implements RequestHandlerInterface
         ?GraphQLServer $engine = null,
         ?int $maxComplexity = null,
         ?NamingStrategy $namingStrategy = null,
+        ?EventDispatcherInterface $eventDispatcher = null,
     ) {
         if ($engine !== null && $maxComplexity !== null) {
             throw new \InvalidArgumentException('Configure maxComplexity on the supplied GraphQL engine.');
@@ -64,6 +66,9 @@ class Server implements RequestHandlerInterface
                 namingStrategy: $namingStrategy,
             )
         );
+        if ($eventDispatcher !== null) {
+            $this->engine->setEventDispatcher($eventDispatcher);
+        }
         $this->engine->registerScalar(UploadedFileInterface::class, new Upload());
     }
 

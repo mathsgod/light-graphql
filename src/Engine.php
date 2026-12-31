@@ -10,6 +10,7 @@ use Light\Db\Database;
 use Light\GraphQL\Attribute\Relation;
 use Light\GraphQL\Pagination\PaginationExtension;
 use Light\GraphQL\Parameters\LightParameters;
+use Psr\EventDispatcher\EventDispatcherInterface;
 
 final class Engine
 {
@@ -42,11 +43,17 @@ final class Engine
         ?\Closure $relationLoader = null,
         int $maxComplexity = Server::DEFAULT_MAX_COMPLEXITY,
         ?NamingStrategy $namingStrategy = null,
+        ?EventDispatcherInterface $eventDispatcher = null,
     ): Server {
         $mapper = new LightPropertyType($db);
         $relationLoader ??= static fn(Relation $r, array $keys) =>
             $r->type::on($db)->query()->whereIn($r->foreignKey, $keys);
-        $server = new Server(propertyType: $mapper(...), maxComplexity: $maxComplexity, namingStrategy: $namingStrategy);
+        $server = new Server(
+            propertyType: $mapper(...),
+            maxComplexity: $maxComplexity,
+            namingStrategy: $namingStrategy,
+            eventDispatcher: $eventDispatcher,
+        );
         return self::configure($server, $relationLoader, $db)
             ->extendSchema(new LightQueryMapper($models));
     }

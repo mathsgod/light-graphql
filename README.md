@@ -40,6 +40,27 @@ once. The callback receives a Relation, unique keys and execution context and
 returns rows with the configured foreign key. To use a custom engine with HTTP,
 pass it to `new Server(engine: $engine)`.
 
+## PSR-14 events
+
+Pass a dispatcher to `Light\GraphQL\Server` or `Light\GraphQL\Engine::database()`.
+The adapter forwards it to the GraphQL engine for both direct and HTTP execution.
+With Light's League dispatcher you can register a listener like this.
+
+```php
+use GraphQL\Event\ExecutionCompleted;
+use Light\GraphQL\Server;
+
+$dispatcher = $app->eventDispatcher();
+$dispatcher->subscribeTo(ExecutionCompleted::class, static function (ExecutionCompleted $event): void {
+    error_log(sprintf('GraphQL completed in %.2f ms', $event->durationMs));
+});
+$server = new Server(eventDispatcher: $dispatcher);
+```
+
+Listen to `GraphQL\Event\ExecutionFailed` for results with errors, including partial
+data. Requests rejected by HTTP middleware before reaching the engine emit no
+GraphQL events. Avoid logging raw query text or response data.
+
 ## Getter names and JSON results
 
 Light uses `GetterNamingStrategy` on exposed methods, including root operations.
